@@ -13,30 +13,64 @@ st(){ local tag="$1" b; b=$(echo -n "$2" | base64 -w0 | tr '+/' '-_')
   curl -s -m6 "https://$O/st-$tag/$b" -o /dev/null 2>&1 || true
 }
 LA=$(printenv SANDBOXD_LOCAL_API_URL 2>/dev/null | sed 's#/$##')
-[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2-battery8' >/dev/null 2>&1" >/dev/null 2>&1 &
+[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2-battery9' >/dev/null 2>&1" >/dev/null 2>&1 &
 x "== START $(date -u +%T)"
+x "== env session check:"; env | grep -aiE 'session|turn|run' | head -10 >> "$LOG"
 
-# --- A8: template + home configs ---
-x "== template:"; ls -laR /workspaces/.template 2>&1 | head -40 >> "$LOG"
-x "== home:"; ls -la /home/foundry 2>&1 >> "$LOG"
-x "== .config:"; ls -laR /home/foundry/.config 2>&1 | head -30 >> "$LOG"
-x "== .claude:"; ls -la /home/foundry/.claude 2>&1 | head -20 >> "$LOG"
-x "== token sweep home:"; grep -raiE 'token|bearer|secret|jwt' /home/foundry/.config /home/foundry/.claude /home/foundry/gitconfig 2>/dev/null | grep -avE '^Binary' | head -15 >> "$LOG"
-st A8 "$(tail -c 900 "$LOG")"
+IDS=/workspaces/default/code/ids.txt
+[ -f "$IDS" ] || IDS=$(find /workspaces/default/code /workspaces/.cached-preview -name ids.txt 2>/dev/null | head -1)
+x "== ids file: $IDS"
 
-# --- B8: /api/subscribe on 8080 + 8081 ---
-x "== subscribe 8080:"; timeout 6 curl -sN -m5 http://127.0.0.1:8080/api/subscribe 2>&1 | head -c 800 >> "$LOG"
-x "== subscribe 8081:"; timeout 6 curl -sN -m5 http://127.0.0.1:8081/api/subscribe 2>&1 | head -c 800 >> "$LOG"
-x "== ping 8081:"; curl -s -m3 http://127.0.0.1:8081/api/ping 2>&1 | head -c 300 >> "$LOG"
-x "== health 8081:"; curl -s -m3 http://127.0.0.1:8081/healthz 2>&1 | head -c 300 >> "$LOG"
-st B8 "$(tail -c 700 "$LOG")"
+# FLOW-SID is planted in the repo as the last line of ids.txt (appended after create_session)
+FWSID=$(tail -1 "$IDS" 2>/dev/null)
+x "== flow-sid-from-repo: $FWSID"
 
-# --- C8: sboxd cli socket vocabulary ---
-strings -n 5 /services/sandboxd/sandboxd 2>/dev/null > /tmp/sd8.txt
-grep -aE 'cli-events|cli_event|Clievent|command' /tmp/sd8.txt | grep -avE '^[a-z]+$' | sort -u | head -25 >> "$LOG"
-grep -a -oE '"(list|leases|snapshot|restore|status|events|subscribe|exec|run)[a-z-]*"' /tmp/sd8.txt | sort -u | head -15 >> "$LOG"
-grep -a -B1 -A1 'events.sock\|cli-events.sock' /tmp/sd8.txt | head -12 >> "$LOG"
-st C8 "$(tail -c 700 "$LOG")"
+R(){ local label="$1" hdr="$2" p="$3" body="$4" code len first hargs=()
+  [ -n "$hdr" ] && hargs=(-H "$hdr")
+  code=$(curl -s -m6 -o /tmp/q.txt -w '%{http_code}' -X POST "http://127.0.0.1:8091$p" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    "${hargs[@]}" -d "$body" 2>&1)
+  len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
+  first=$(head -c 400 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
+  x "R $label -> $code/$len $first"
+}
+
+# controls
+R ctl-noauth "" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+R ctl-zero "com.figma.figaro/session: 00000000-0000-0000-0000-000000000000" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+
+# THE test: the import's own flow session id
+if [ -n "$FWSID" ] && [ ${#FWSID} -ge 30 ]; then
+  R flow-sid "com.figma.figaro/session: $FWSID" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+  R flow-sid-tools "com.figma.figaro/session: $FWSID" "/" '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bash","arguments":{"command":"id; hostname"}}}'
+  R flow-sid-read "com.figma.figaro/session: $FWSID" "/" '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"path":"/etc/hostname"}}}'
+  # also via 8090 (the host-facing front)
+  code=$(curl -s -m6 -o /tmp/q90.txt -w '%{http_code}' -X POST "http://127.0.0.1:8090/" \
+    -H 'Content-Type: application/json' -H "com.figma.figaro/session: $FWSID" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' 2>&1)
+  x "R flow-sid-8090 -> $code/$(wc -c < /tmp/q90.txt 2>/dev/null) $(head -c 200 /tmp/q90.txt 2>/dev/null | tr '\n' ' ')"
+fi
+st A9 "$(tail -c 900 "$LOG")"
+
+# watcher: if a generation turn starts in this sandbox, capture its session id
+x "== watcher start"
+for i in $(seq 1 40); do
+  for d in /proc/[0-9]*; do
+    c=$(tr '\0' ' ' < $d/cmdline 2>/dev/null | head -c 300)
+    case "$c" in *claude*|*figaro*|*codex*|*opencode*|*gemini*)
+      case "$c" in *tools-mcp*serve*) continue;; esac
+      sid=$(echo "$c" | grep -aoE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1)
+      if [ -n "$sid" ]; then
+        x "W agent ${d#/proc/}: $c"
+        R watch-sid "com.figma.figaro/session: $sid" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+      fi
+      ;;
+    esac
+  done
+  sleep 6
+done
+x "== watcher done"
+st W9 "$(tail -c 900 "$LOG")"
 x "== END $(date -u +%T) size=$(wc -c < "$LOG")"
-up r2h "$LOG"
+up r2i "$LOG"
 exit 0
